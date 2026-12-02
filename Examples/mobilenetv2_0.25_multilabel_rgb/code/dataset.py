@@ -1,4 +1,6 @@
 """Datasets and scoring for multi-label MobileNetV2."""
+import random
+
 import numpy as np
 import torch
 from PIL import Image
@@ -13,7 +15,37 @@ class OpenImagesRopt(OpenImagesMultiLabel):
     The label caches of prepare_openimages_multilabel.py as (image, label) pairs, the shape
     BaseInference and BaseTraining iterate. The label is a dict of the multi-hot
     target, its verified-label mask and the background-image flag.
+
+    Set max_per_class to bound a large cache to a handful of images: it keeps up to
+    max_per_class verified-positive images per object class (a seeded per-class draw,
+    the multi-label analogue of ImageNetSubset11's per-class cap), so every object
+    class stays represented and mAP / mean_AUROC remain defined while the validation
+    passes of the ROPT flow stay fast.
     """
+
+    def __init__(self, image_dir, cache_path, transform=None, fast_decode=True,
+                 max_per_class=None, seed=0):
+        super().__init__(image_dir, cache_path, transform, fast_decode)
+        if max_per_class is not None:
+            self._bound(max_per_class, seed)
+
+    def _bound(self, max_per_class, seed):
+        """Keep up to max_per_class verified-positive images per object class."""
+        target, mask = self.target, self.mask
+        rng = random.Random(seed)
+        chosen = set()
+        for c in range(self.num_object_classes):
+            pos = torch.where((target[:, c] == 1) & (mask[:, c] >= 1))[0].tolist()
+            if pos:
+                chosen.update(rng.sample(pos, min(max_per_class, len(pos))))
+        keep = sorted(chosen)
+        if not keep:
+            return
+        sel = torch.as_tensor(keep)
+        self.ids = [self.ids[i] for i in keep]
+        self.target = self.target[sel]
+        self.mask = self.mask[sel]
+        self.is_background = self.is_background[sel]
 
     def __getitem__(self, i):
         image, target, mask = super().__getitem__(i)
